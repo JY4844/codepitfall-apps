@@ -33,6 +33,8 @@ export default function TryAppDetailPage() {
     rawQuery: "",
   });
 
+  const canonicalSlug = app?.slug || slug || "unknown";
+
   function trackKpi(event: "try_page_view" | "try_audit_run" | "try_patch_copy" | "try_result_copy", bag?: UtmBag) {
     const active = bag || utm;
     void fetch("/api/try/telemetry", {
@@ -40,7 +42,7 @@ export default function TryAppDetailPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         event,
-        slug: slug || "unknown",
+        slug: canonicalSlug,
         utm_source: active.utm_source,
         utm_medium: active.utm_medium,
         utm_campaign: active.utm_campaign,
@@ -50,6 +52,11 @@ export default function TryAppDetailPage() {
   }
 
   useEffect(() => {
+    setInput("");
+    setResult(null);
+    setError(null);
+    setCopied(false);
+    setPatchCopied(false);
     if (typeof window === "undefined") return;
     const sp = new URLSearchParams(window.location.search);
     const forwarded = new URLSearchParams();
@@ -157,7 +164,7 @@ export default function TryAppDetailPage() {
     }
   }
 
-  const isCodeApp = app.slug === "codepitfallmirrorpro";
+  const isCodeApp = app.slug === "codepitfallmirrorpro" || app.slug === "codemistake";
   const shareUrl =
     typeof window !== "undefined" ? window.location.href : `https://codepitfall-mirror.vercel.app/try/${app.slug}`;
   const xShareHref = `https://x.com/intent/tweet?text=${encodeURIComponent(

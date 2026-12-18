@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
 
+const ALLOWED_EVENTS = new Set([
+  "try_page_view",
+  "try_audit_run",
+  "try_patch_copy",
+  "try_result_copy",
+] as const);
+
+export type TryTelemetryEventName =
+  | "try_page_view"
+  | "try_audit_run"
+  | "try_patch_copy"
+  | "try_result_copy";
+
 export interface TryTelemetryEvent {
-  event: "try_page_view" | "try_audit_run" | "try_patch_copy" | "try_result_copy";
+  event: TryTelemetryEventName;
   slug: string;
   utm_source?: string;
   utm_medium?: string;
@@ -12,12 +25,19 @@ export interface TryTelemetryEvent {
 
 export async function POST(req: Request) {
   try {
-    const body = (await req.json()) as Partial<TryTelemetryEvent>;
-    const evt = String(body.event || "try_page_view");
+    const raw = (await req.json()) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return NextResponse.json({ ok: false, error: "invalid_payload" }, { status: 400 });
+    }
+    const body = raw as Partial<TryTelemetryEvent>;
+    const evtRaw = String(body.event || "");
+    if (!ALLOWED_EVENTS.has(evtRaw as TryTelemetryEventName)) {
+      return NextResponse.json({ ok: false, error: "invalid_event" }, { status: 400 });
+    }
     const slug = String(body.slug || "catalog").slice(0, 64);
     const record = {
       tag: "[TRY_KPI]",
-      event: evt,
+      event: evtRaw,
       slug,
       utm_source: String(body.utm_source || "direct").slice(0, 64),
       utm_medium: String(body.utm_medium || "none").slice(0, 64),
@@ -28,6 +48,6 @@ export async function POST(req: Request) {
     console.info(JSON.stringify(record));
     return NextResponse.json({ ok: true });
   } catch {
-    return NextResponse.json({ ok: false }, { status: 400 });
+    return NextResponse.json({ ok: false, error: "bad_json" }, { status: 400 });
   }
 }

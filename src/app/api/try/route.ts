@@ -20,13 +20,20 @@ export interface TryAppResult {
   fixedCode?: string;
 }
 
-// Lightweight in-memory rate limiter per IP (protects free demo quota)
+const CODE_AUDIT_SLUGS = new Set(["codepitfallmirrorpro", "codemistake"]);
+
+// Lightweight in-memory rate limiter per IP with expired-entry eviction
 const rateMap = new Map<string, { count: number; resetAt: number }>();
 const MAX_PER_WINDOW = 25;
 const WINDOW_MS = 10 * 60 * 1000;
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
+  if (rateMap.size > 500) {
+    for (const [k, v] of rateMap.entries()) {
+      if (now > v.resetAt) rateMap.delete(k);
+    }
+  }
   const entry = rateMap.get(ip);
   if (!entry || now > entry.resetAt) {
     rateMap.set(ip, { count: 1, resetAt: now + WINDOW_MS });
@@ -39,8 +46,14 @@ function checkRateLimit(ip: string): boolean {
   return true;
 }
 
+function stripStringsAndComments(line: string): string {
+  return line
+    .replace(/\/\/.*$/, "")
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
+}
+
 function looksLikeCode(slug: string, text: string): boolean {
-  if (slug === "codepitfallmirrorpro") return true;
+  if (CODE_AUDIT_SLUGS.has(slug)) return true;
   return /\b(function|const|let|async|await|fetch|return|import|def|class)\b|[{}();=>]/.test(text);
 }
 
@@ -56,55 +69,59 @@ function deterministicCodeAudit(code: string): {
   let issueCount = 0;
 
   const auditLines: CodeAuditLine[] = rawLines.map((line, idx) => {
-    let issue: string | undefined;
-    let dnaTag: string | undefined;
+    const clean = stripStringsAndComments(line);
+    const issues: string[] = [];
+    const tags: string[] = [];
     let fixed = line;
 
     // 1. Missing await on fetch()
-    if (/\bfetch\s*\(/.test(line) && !/\bawait\s+fetch\b/.test(line) && !/\.then\s*\(/.test(line)) {
-      issue = "fetch() の await 忘れ：Promise 自体に .json() を呼んで実行時クラッシュします";
-      dnaTag = "DNA#01: 非同期 await 抜け";
-      dnaSet.add(dnaTag);
-      fixed = line.replace(/\bfetch\s*\(/, "await fetch(");
-      issueCount += 1;
-    }
-    // 2. Off-by-one `<= arr.length`
-    else if (/for\s*\([^)]*<=\s*([A-Za-z0-9_$]+)\.length/.test(line)) {
-      issue = "配列境界の Off-by-One（<= .length）：末尾アクセスで undefined 例外が発生します";
-      dnaTag = "DNA#02: 配列境界 <= length";
-      dnaSet.add(dnaTag);
-      fixed = line.replace(/<=\s*([A-Za-z0-9_$]+)\.length/, "< $1.length");
-      issueCount += 1;
-    }
-    // 3. `==` loose equality or assignment in if()
-    else if (/if\s*\([^=)]*[^=!<>]=[^=][^)]*\)/.test(line)) {
-      issue = "条件式内の代入（=）：比較（===）ではなく代入になっており常に真偽が歪みます";
-      dnaTag = "DNA#03: 条件式での誤代入";
-      dnaSet.add(dnaTag);
-      fixed = line.replace(/if\s*\(([^=)]+?)\s*=\s*([^=)]+)\)/, "if ($1 === $2)");
-      issueCount += 1;
-    }
-    // 4. Unchecked res.ok before res.json()
-    else if (/\bres\.json\s*\(\)/.test(line) && !code.includes("res.ok")) {
-      issue = "HTTP ステータス未検証（!res.ok）：404/500 の HTML エラー応答で JSON パースが壊れます";
-      dnaTag = "DNA#04: HTTP res.ok 検証漏れ";
-      dnaSet.add(dnaTag);
-      const indent = line.match(/^\s*/)?.[0] ?? "  ";
-      fixed = `${indent}if (!res.ok) throw new Error(\`HTTP \${res.status}\`);\n${line}`;
-      issueCount += 1;
+    if (/\bfetch\s*\(/.test(clean) && !/\bawait\s+fetch\b/.test(clean) && !/\.then\s*\(/.test(clean)) {
+      issues.push("fetch() の await 忘れ：Promise 自体に .json() を呼んで実行時クラッシュします");
+      tags.push("DNA#01: 非同期 await 抜け");
+      fixed = fixed.replace(/\bfetch\s*\(/, "await fetch(");
     }
 
+    // 2. Off-by-one `<= arr.length`
+    if (/for\s*\([^)]*<=\s*([A-Za-z0-9_$]+)\.length/.test(clean)) {
+      issues.push("配列境界の Off-by-One（<= .length）：末尾アクセスで undefined 例外が発生します");
+      tags.push("DNA#02: 配列境界 <= length");
+      fixed = fixed.replace(/<=\s*([A-Za-z0-9_$]+)\.length/, "< $1.length");
+    }
+
+    // 3. Assignment inside `if (...)` evaluated strictly outside string literals/comments
+    const ifMatch = clean.match(/\bif\s*\(([^)]*)\)/);
+    if (ifMatch && /(?:^|[^=!<>])=(?!=)/.test(ifMatch[1])) {
+      issues.push("条件式内の代入（=）：比較（===）ではなく代入になっており真偽判定が壊れます");
+      tags.push("DNA#03: 条件式での誤代入");
+      fixed = fixed.replace(/^(\s*if\s*\([^"'`)=]*?)\s*=\s*([^=][^)]*\))/, "$1 === $2");
+    }
+
+    // 4. Unchecked response.ok before response.json()
+    const jsonCall = clean.match(/\b([A-Za-z_$][A-Za-z0-9_$]*)\.json\s*\(\)/);
+    if (jsonCall) {
+      const respVar = jsonCall[1];
+      if (!code.includes(`${respVar}.ok`)) {
+        issues.push(`HTTP ステータス未検証（!${respVar}.ok）：404/500 エラー応答時に JSON パースが失敗します`);
+        tags.push("DNA#04: HTTP .ok 検証漏れ");
+        const indent = line.match(/^\s*/)?.[0] ?? "  ";
+        fixed = `${indent}if (!${respVar}.ok) throw new Error(\`HTTP \${${respVar}.status}\`);\n${fixed}`;
+      }
+    }
+
+    for (const t of tags) dnaSet.add(t);
+    issueCount += issues.length;
     fixedLines.push(fixed);
+
     return {
       lineNo: idx + 1,
       code: line,
-      issue,
-      dnaTag,
+      issue: issues.length > 0 ? issues.join(" / ") : undefined,
+      dnaTag: tags.length > 0 ? tags.join(", ") : undefined,
     };
   });
 
   if (dnaSet.size === 0) {
-    dnaSet.add("DNA#00: 境界値・例外ガード点検済み");
+    dnaSet.add("DNA#00: 主要な非同期・境界値トラップなし");
   }
 
   return {
@@ -125,7 +142,7 @@ function buildFallbackResult(slug: string, appTitle: string, userInput: string):
           : "重大なやりがちミスDNAは検出されませんでした",
       summary:
         audit.issueCount > 0
-          ? "過去の典型バグパターン（非同期 await 抜け・配列境界・HTTP応答チェック）と照合し、クラッシュ原因行の特定と修正済みパッチを生成しました。"
+          ? "過去の典型バグパターン（非同期 await 抜け・配列境界・HTTP応答チェック・条件式代入）と照合し、原因行の特定と修正済みパッチを生成しました。"
           : "主要な非同期・境界値トラップをクリアしています。エッジケースの型・タイムアウト保護のみ追加確認してください。",
       steps: [
         "赤ハイライト行の「ミスDNAタグ」と原因コメントを確認する",
@@ -170,9 +187,19 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json()) as { slug?: string; input?: string };
-    const slug = String(body.slug || "").trim();
-    const userInput = String(body.input || "").trim().slice(0, 2400);
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "リクエスト形式（JSON）が不正です。" }, { status: 400 });
+    }
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json({ error: "リクエストボディが不正です。" }, { status: 400 });
+    }
+
+    const body = rawBody as { slug?: unknown; input?: unknown };
+    const slug = typeof body.slug === "string" ? body.slug.trim() : "";
+    const userInput = typeof body.input === "string" ? body.input.trim().slice(0, 2400) : "";
 
     const app = getShortsAppBySlug(slug);
     if (!app) {
@@ -182,12 +209,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "相談・入力内容を入力してください。" }, { status: 400 });
     }
 
-    const isCode = looksLikeCode(slug, userInput);
+    const isCode = looksLikeCode(app.slug, userInput);
     const codeAudit = isCode ? deterministicCodeAudit(userInput) : null;
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      return NextResponse.json(buildFallbackResult(slug, app.titleJp, userInput));
+      return NextResponse.json(buildFallbackResult(app.slug, app.titleJp, userInput));
     }
 
     const prompt = `あなたはスマホから初めて触る初心者にもやさしい日本語AIミニアプリ「${app.titleJp}（${app.appName}）」です。
@@ -205,24 +232,34 @@ ${userInput}
   "caution": "注意点や確認ポイントを1文で"
 }`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1/interactions?key=${encodeURIComponent(apiKey)}`,
-      {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let res: Response;
+    try {
+      res = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "Api-Revision": "2026-05-20",
+          "x-goog-api-key": apiKey,
         },
         body: JSON.stringify({
           model: "gemini-3.5-flash-lite",
           input: prompt,
           store: false,
         }),
-      }
-    );
+        signal: controller.signal,
+      });
+    } catch (fetchErr) {
+      console.warn("[/api/try] Gemini fetch fallback:", fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
+      return NextResponse.json(buildFallbackResult(app.slug, app.titleJp, userInput));
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!res.ok) {
-      return NextResponse.json(buildFallbackResult(slug, app.titleJp, userInput));
+      console.warn("[/api/try] Gemini non-2xx fallback:", res.status);
+      return NextResponse.json(buildFallbackResult(app.slug, app.titleJp, userInput));
     }
 
     const data = (await res.json()) as {
@@ -237,10 +274,17 @@ ${userInput}
 
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
-      return NextResponse.json(buildFallbackResult(slug, app.titleJp, userInput));
+      return NextResponse.json(buildFallbackResult(app.slug, app.titleJp, userInput));
     }
 
-    const parsed = JSON.parse(jsonMatch[0]) as Partial<TryAppResult>;
+    let parsed: Partial<TryAppResult>;
+    try {
+      parsed = JSON.parse(jsonMatch[0]) as Partial<TryAppResult>;
+    } catch (parseErr) {
+      console.warn("[/api/try] Gemini malformed JSON fallback:", parseErr instanceof Error ? parseErr.message : String(parseErr));
+      return NextResponse.json(buildFallbackResult(app.slug, app.titleJp, userInput));
+    }
+
     const result: TryAppResult = {
       headline: String(parsed.headline || `${app.titleJp} の診断結果`),
       summary: String(parsed.summary || ""),
@@ -260,7 +304,8 @@ ${userInput}
     };
 
     return NextResponse.json(result);
-  } catch {
+  } catch (err) {
+    console.error("[/api/try] Unexpected error:", err);
     return NextResponse.json(
       { error: "処理中にエラーが発生しました。少し時間をおいて再度お試しください。" },
       { status: 500 }
