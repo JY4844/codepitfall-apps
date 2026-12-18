@@ -1,12 +1,38 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { SHORTS_CATALOG, SHORTS_CATEGORIES } from "@/lib/shorts-catalog";
 
 export default function TryCatalogPage() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string>("すべて");
+  const [utmQuery, setUtmQuery] = useState("");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const forwarded = new URLSearchParams();
+    for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_content"]) {
+      const val = sp.get(key);
+      if (val) forwarded.set(key, val);
+    }
+    const qs = forwarded.toString();
+    if (qs) setUtmQuery(`?${qs}`);
+
+    void fetch("/api/try/telemetry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event: "try_page_view",
+        slug: "catalog",
+        utm_source: sp.get("utm_source") || "direct",
+        utm_medium: sp.get("utm_medium") || "none",
+        utm_campaign: sp.get("utm_campaign") || "none",
+        utm_content: sp.get("utm_content") || "none",
+      }),
+    }).catch(() => {});
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase().replace(/^#/, "");
@@ -35,7 +61,7 @@ export default function TryCatalogPage() {
       }}
     >
       <div style={{ maxWidth: 680, margin: "0 auto" }}>
-        <div style={{ textAlign: "center", marginBottom: 20 }}>
+        <div style={{ textAlign: "center", marginBottom: 18 }}>
           <span
             style={{
               display: "inline-block",
@@ -48,23 +74,63 @@ export default function TryCatalogPage() {
               marginBottom: 10,
             }}
           >
-            登録不要・無料で今すぐ体験
+            登録不要・30秒で今すぐ無料体験
           </span>
           <h1 style={{ fontSize: 26, fontWeight: 800, margin: "0 0 8px", lineHeight: 1.3 }}>
-            AI ミニアプリ図鑑（全{SHORTS_CATALOG.length}種）
+            CodePitfall &amp; AIミニアプリ図鑑（全{SHORTS_CATALOG.length}種）
           </h1>
           <p style={{ fontSize: 14, color: "#cbd5e1", margin: 0, lineHeight: 1.6 }}>
-            YouTubeショートで紹介したアプリをブラウザからそのまま試せます。
+            YouTubeショートで紹介したコード監査・AIアプリをブラウザ上で即体験できます。
             <br />
-            動画の番号（例: 01）やキーワードで検索してください。
+            動画の番号（例: 02）やキーワードで検索してください。
           </p>
         </div>
+
+        {/* Featured Hero Card: CodePitfall Mirror Pro */}
+        <Link
+          href={`/try/codepitfallmirrorpro${utmQuery}`}
+          style={{
+            display: "block",
+            textDecoration: "none",
+            color: "inherit",
+            background: "linear-gradient(135deg, #1e1b4b 0%, #0f172a 100%)",
+            border: "2px solid #f59e0b",
+            borderRadius: 18,
+            padding: "16px 18px",
+            marginBottom: 18,
+            boxShadow: "0 10px 25px rgba(245, 158, 11, 0.15)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+            <span
+              style={{
+                background: "#f59e0b",
+                color: "#0f172a",
+                fontWeight: 900,
+                fontSize: 12,
+                padding: "3px 9px",
+                borderRadius: 6,
+              }}
+            >
+              🔥 注目 #02
+            </span>
+            <span style={{ fontSize: 12, color: "#fde68a", fontWeight: 700 }}>
+              やりがちミスDNA照合 × 赤ハイライト × 修正パッチ即生成
+            </span>
+          </div>
+          <div style={{ fontSize: 18, fontWeight: 800, color: "#fff", marginBottom: 6 }}>
+            CodePitfall Mirror Pro を30秒で試す →
+          </div>
+          <div style={{ fontSize: 13, color: "#cbd5e1", lineHeight: 1.5 }}>
+            サンプルコードを1タップするだけで、await忘れ・配列境界ミスを行番号つきで赤くハイライトし、修正パッチを自動生成します。
+          </div>
+        </Link>
 
         <input
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="番号（例: 01）やキーワード（例: 詐欺・冷蔵庫・面接）で検索…"
+          placeholder="番号（例: 01, 02）やキーワード（例: コード・詐欺・冷蔵庫）で検索…"
           style={{
             width: "100%",
             padding: "14px 16px",
@@ -119,7 +185,7 @@ export default function TryCatalogPage() {
           {filtered.map((item) => (
             <Link
               key={item.slug}
-              href={`/try/${item.slug}`}
+              href={`/try/${item.slug}${utmQuery}`}
               style={{
                 display: "block",
                 textDecoration: "none",

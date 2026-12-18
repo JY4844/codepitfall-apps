@@ -25,10 +25,10 @@ export const SHORTS_CATALOG: ShortsAppItem[] = [
     "num": "02",
     "slug": "codepitfallmirrorpro",
     "appName": "CodePitfallMirrorPro",
-    "titleJp": "CodePitfallMirrorPro AIアシスタント",
-    "tagline": "コードを書くとき、自分だけが何度も繰り返してしまうミスのクセはありませんか。",
+    "titleJp": "CodePitfall Mirror Pro（やりがちミスDNAコード監査）",
+    "tagline": "あなたの過去のミスのクセ（やりがちミスDNA）を照合し、await忘れや配列境界バグを行番号つき赤ハイライト＋修正パッチ即生成で根絶。",
     "category": "仕事・学び",
-    "sampleInput": "短時間で成果を出したいです。『CodePitfallMirrorPro』を使って今日から実践できる3ステップのアクションプランを作ってください。",
+    "sampleInput": "async function loadUsers(ids: string[]) {\n  const res = fetch('/api/users');\n  const data = await res.json();\n  for (let i = 0; i <= ids.length; i++) {\n    console.log(ids[i].trim());\n  }\n  return data;\n}",
     "contextSummary": "コードを書くとき、自分だけが何度も繰り返してしまうミスのクセはありませんか。 CodePitfall Mirror Proは、左側のやりがちミスDNAにあなたの過去のクセを記憶し、コード監査時に最優先で照合します。 監査ボタンを押すと、fetchのawait忘れや配列境界のミスを行番号つきで赤くハイライトし、修正済みコードパッチを即生成します。 さらに右側には、今から行う作業に特化したよくある間違いテンプレートを表示し、自分のクセに一致する項目を自動で警告します。 同じバグの再発を根本から断ち切る、あなた専用のパー"
   },
   {
