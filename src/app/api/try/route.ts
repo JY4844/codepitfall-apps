@@ -52,6 +52,48 @@ function stripStringsAndComments(line: string): string {
     .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
 }
 
+function replaceAssignmentInIfCondition(line: string): string {
+  // Replace bare `=` with `===` only outside string literals inside `if (...)`
+  const ifIdx = line.search(/\bif\s*\(/);
+  if (ifIdx === -1) return line;
+  const openParen = line.indexOf("(", ifIdx);
+  if (openParen === -1) return line;
+  let depth = 0;
+  let inQuote: string | null = null;
+  let out = line.slice(0, openParen);
+  for (let i = openParen; i < line.length; i++) {
+    const ch = line[i];
+    const prev = i > 0 ? line[i - 1] : "";
+    const next = i + 1 < line.length ? line[i + 1] : "";
+    if (inQuote) {
+      out += ch;
+      if (ch === inQuote && prev !== "\\") inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inQuote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      out += ch;
+      if (depth === 0) {
+        out += line.slice(i + 1);
+        return out;
+      }
+      continue;
+    }
+    if (depth >= 1 && ch === "=" && !["=", "!", "<", ">"].includes(prev) && next !== "=" && next !== ">") {
+      out += "===";
+      continue;
+    }
+    out += ch;
+  }
+  return line;
+}
+
 function looksLikeCode(slug: string, text: string): boolean {
   if (CODE_AUDIT_SLUGS.has(slug)) return true;
   return /\b(function|const|let|async|await|fetch|return|import|def|class)\b|[{}();=>]/.test(text);
@@ -93,7 +135,7 @@ function deterministicCodeAudit(code: string): {
     if (ifMatch && /(?:^|[^=!<>])=(?!=)/.test(ifMatch[1])) {
       issues.push("条件式内の代入（=）：比較（===）ではなく代入になっており真偽判定が壊れます");
       tags.push("DNA#03: 条件式での誤代入");
-      fixed = fixed.replace(/^(\s*if\s*\([^"'`)=]*?)\s*=\s*([^=][^)]*\))/, "$1 === $2");
+      fixed = replaceAssignmentInIfCondition(fixed);
     }
 
     // 4. Unchecked response.ok before response.json()
